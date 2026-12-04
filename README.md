@@ -42,22 +42,20 @@ Muốn có mật khẩu (nên đặt nếu hay dùng Wi-Fi chung) thì chạy ag
 
 ## Tự khởi động cùng Windows
 
-Đặt `agent.exe` vào chỗ cố định (vd `C:\Tools\remotewm\agent.exe`), rồi chạy **một lần**:
+Đặt `agent.exe` vào chỗ cố định (vd `C:\Tools\remotewm\agent.exe`). Mở **PowerShell bằng "Run as administrator"** rồi chạy một lần:
 
 ```powershell
+cd C:\Tools\remotewm
 .\agent.exe -install
 ```
 
-Lệnh này:
-- lưu cấu hình (và mật khẩu nếu có, dạng chữ thường) vào `%AppData%\remotewm\config.json`;
-- thêm agent vào mục `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, để mỗi lần bạn **đăng nhập** Windows agent tự chạy ngầm (`-background`, không có cửa sổ);
-- chạy agent luôn và in IP như bình thường.
+- Chạy bằng Admin: agent tạo task `remotewm-agent` trong Task Scheduler, tự chạy **với quyền Admin** mỗi lần bạn đăng nhập, tắt các bản agent cũ đang chạy rồi bật agent ngay.
+- Chạy không có Admin: agent chỉ dùng mục Run trong registry, và **không điều khiển được cửa sổ của app chạy quyền Admin**. Khi một cửa sổ như vậy đang được chọn, Windows chặn toàn bộ chuột/phím từ agent. Viewer sẽ báo dòng `Bi chan: ...` trên màn hình.
+- Cấu hình (kể cả `-password`, `-fps`, ...) lưu ở `%AppData%\remotewm\config.json`; log chạy ngầm ở `%AppData%\remotewm\agent.log`.
 
-Khi chạy ngầm, log ghi vào `%AppData%\remotewm\agent.log`. Các cờ `-fps`, `-quality`, `-scale`, `-listen` truyền kèm `-install` cũng được lưu lại. Muốn đổi thì chạy `-install` lần nữa với giá trị mới.
+Gỡ bỏ (PowerShell Admin): `.\agent.exe -uninstall`.
 
-Gỡ tự khởi động: `.\agent.exe -uninstall` (agent đang chạy thì kết thúc trong Task Manager).
-
-> Agent chỉ chạy **sau khi đăng nhập**, không chạy ở màn hình đăng nhập. Muốn điều khiển cả lúc chưa đăng nhập thì phải viết thành Windows service, phức tạp hơn nhiều. Nên bật tự đăng nhập Windows nếu cần.
+> Agent chỉ chạy **sau khi đăng nhập**. Màn hình khoá/đăng nhập và hộp thoại UAC không điều khiển được; viewer sẽ báo khi gặp trường hợp này.
 
 ## Tuỳ chọn agent
 
