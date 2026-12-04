@@ -57,6 +57,18 @@ Gỡ bỏ (PowerShell Admin): `.\agent.exe -uninstall`.
 
 > Agent chỉ chạy **sau khi đăng nhập**. Màn hình khoá/đăng nhập và hộp thoại UAC không điều khiển được; viewer sẽ báo khi gặp trường hợp này.
 
+## Copy file qua lại
+
+| Chiều | Cách làm | File lưu ở |
+|---|---|---|
+| Mac → Windows | Kéo file/thư mục từ Finder **thả vào cửa sổ viewer** | `Downloads` trên Windows |
+| Windows → Mac | Trong Explorer chọn file/thư mục, nhấn **⌘C** (thành Ctrl+C trên Windows), rồi nhấn **⌘⇧D** trong viewer | `~/Downloads` trên Mac (Finder tự mở và chỉ đúng file) |
+
+- Thư mục được gửi kèm toàn bộ nội dung bên trong.
+- Trùng tên thì file mới được đặt thành `ten (1).ext`, không ghi đè file cũ.
+- Viewer hiện tiến độ (%) ở góc trên. Mất kết nối giữa chừng thì phần dở dang bị xoá; gửi lại từ đầu.
+- Trong lúc gửi file lớn, hình có thể giật hơn vì dùng chung đường truyền; chuột/phím vẫn được ưu tiên.
+
 ## Tuỳ chọn agent
 
 | Cờ | Mặc định | Ý nghĩa |
@@ -85,7 +97,7 @@ Dùng `-mac-keys=false` để gửi đúng phím vật lý (Cmd → Win, Ctrl �
 - Agent chạy quyền thường thì không điều khiển được cửa sổ chạy quyền Admin và màn hình UAC/khoá máy. Chạy `agent.exe` bằng "Run as administrator" nếu cần điều khiển app Admin (màn hình UAC/khoá máy vẫn không được — cần cài thành Windows service).
 - Dữ liệu không mã hoá: chỉ dùng trong mạng nhà. Dùng từ xa qua Internet thì đi qua VPN (vd Tailscale), **đừng mở port 7070 ra Internet**.
 - Truyền ảnh bằng JPEG toàn khung: đủ dùng trong mạng LAN, chưa tối ưu cho Internet.
-- Không có âm thanh, clipboard, truyền file.
+- Không có âm thanh; chưa đồng bộ clipboard dạng chữ.
 
 ## Cấu trúc mã
 

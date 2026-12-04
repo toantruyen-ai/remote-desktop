@@ -60,7 +60,7 @@ func fakeAgent(t *testing.T, password string) (addr string, events chan [2]any) 
 
 func TestClientEndToEnd(t *testing.T) {
 	addr, events := fakeAgent(t, "s3cret!")
-	c := &client{addr: addr, password: "s3cret!"}
+	c := newClient(addr, "s3cret!")
 	go c.connectOnce()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -107,7 +107,7 @@ func TestClientEndToEnd(t *testing.T) {
 
 func TestWrongPassword(t *testing.T) {
 	addr, _ := fakeAgent(t, "right-pass")
-	c := &client{addr: addr, password: "wrong-pass"}
+	c := newClient(addr, "wrong-pass")
 	if err := c.connectOnce(); err != errAuth {
 		t.Fatalf("want errAuth, got %v", err)
 	}

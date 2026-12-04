@@ -16,8 +16,12 @@ import (
 	"math"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -25,6 +29,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
 	"remotewm/internal/proto"
+	"remotewm/internal/xfer"
 )
 
 var (
@@ -43,7 +48,8 @@ func main() {
 		*addr = net.JoinHostPort(*addr, "7070")
 	}
 
-	c := &client{addr: *addr, password: *password}
+	c := newClient(*addr, *password)
+	c.reveal = true
 	go c.run()
 
 	g := &game{c: c, keymap: buildKeymap(*macKeys), keysDown: map[uint16]bool{}, buttonsDown: map[ebiten.MouseButton]bool{}}
@@ -64,7 +70,8 @@ type message struct {
 }
 
 type session struct {
-	out  chan message
+	out  chan message // input events: small, latency-sensitive, dropped if full
+	bulk chan message // file chunks: sent only when no input is waiting
 	done chan struct{}
 }
 
@@ -77,6 +84,123 @@ type client struct {
 	agent   string      // message from the agent (MsgStatus)
 	pending *image.RGBA // newest decoded frame not yet uploaded to the GPU
 	pool    sync.Pool
+
+	toast      string // short notice, shown until toastUntil
+	toastUntil time.Time
+
+	recv      *xfer.Receiver // files coming from Windows
+	reveal    bool           // show received files in Finder
+	sending   atomic.Bool    // a file batch is going to Windows
+	sendDone  atomic.Int64
+	sendTotal atomic.Int64
+}
+
+func newClient(addr, password string) *client {
+	c := &client{addr: addr, password: password}
+	c.recv = &xfer.Receiver{Dir: downloadsDir(), OnDone: c.onReceived}
+	return c
+}
+
+func downloadsDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	return filepath.Join(home, "Downloads")
+}
+
+func (c *client) setToast(msg string) {
+	c.mu.Lock()
+	c.toast = msg
+	c.toastUntil = time.Now().Add(6 * time.Second)
+	c.mu.Unlock()
+}
+
+func (c *client) onReceived(n int, first string, err error) {
+	if err != nil {
+		c.setToast(fmt.Sprintf("Loi khi nhan file (%d file da luu): %v", n, err))
+		return
+	}
+	c.setToast(fmt.Sprintf("Da nhan %d file vao ~/Downloads", n))
+	if c.reveal && runtime.GOOS == "darwin" && first != "" {
+		exec.Command("open", "-R", first).Start() // show it in Finder
+	}
+}
+
+// sendFiles uploads items to the Windows Downloads folder in the background.
+func (c *client) sendFiles(items []xfer.Item) {
+	c.mu.Lock()
+	s := c.sess
+	c.mu.Unlock()
+	if s == nil || len(items) == 0 {
+		return
+	}
+	if !c.sending.CompareAndSwap(false, true) {
+		c.setToast("Dang gui file, doi xong roi thu lai.")
+		return
+	}
+	c.sendDone.Store(0)
+	c.sendTotal.Store(0)
+	go func() {
+		defer c.sending.Store(false)
+		write := func(typ byte, payload []byte) error {
+			select {
+			case s.bulk <- message{typ, payload}:
+				return nil
+			case <-s.done:
+				return errors.New("mat ket noi")
+			}
+		}
+		n, err := xfer.Send(items, write, func(done, total int64) {
+			c.sendDone.Store(done)
+			c.sendTotal.Store(total)
+		})
+		if err != nil {
+			c.setToast("Gui file that bai: " + err.Error())
+			return
+		}
+		c.setToast(fmt.Sprintf("Da gui %d file, dang luu tren Windows...", n))
+	}()
+}
+
+// overlay returns the progress/notice text to draw, or "".
+func (c *client) overlay() string {
+	var lines []string
+	if c.sending.Load() {
+		if total := c.sendTotal.Load(); total > 0 {
+			done := c.sendDone.Load()
+			lines = append(lines, fmt.Sprintf("Gui sang Windows: %d%% (%s / %s)",
+				done*100/total, humanBytes(done), humanBytes(total)))
+		} else {
+			lines = append(lines, "Gui sang Windows: dang chuan bi...")
+		}
+	}
+	if got, total, files, active := c.recv.Progress(); active {
+		pct := int64(100)
+		if total > 0 {
+			pct = got * 100 / total
+		}
+		lines = append(lines, fmt.Sprintf("Nhan tu Windows: %d file, %d%% (%s / %s)",
+			files, pct, humanBytes(got), humanBytes(total)))
+	}
+	c.mu.Lock()
+	if c.toast != "" && time.Now().Before(c.toastUntil) {
+		lines = append(lines, c.toast)
+	}
+	c.mu.Unlock()
+	return strings.Join(lines, "\n")
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 var errAuth = errors.New("wrong password")
@@ -131,7 +255,7 @@ func (c *client) connectOnce() error {
 	}
 	conn.SetDeadline(time.Time{})
 
-	s := &session{out: make(chan message, 1024), done: make(chan struct{})}
+	s := &session{out: make(chan message, 1024), bulk: make(chan message, 4), done: make(chan struct{})}
 	c.mu.Lock()
 	c.sess = s
 	c.status = ""
@@ -142,27 +266,49 @@ func (c *client) connectOnce() error {
 		c.sess = nil
 		c.mu.Unlock()
 		close(s.done)
+		c.recv.Abort()
 	}()
 
-	// Writer: input events → agent.
+	// Writer: input events (first) and file chunks → agent.
 	go func() {
-		bw := bufio.NewWriter(conn)
+		bw := bufio.NewWriterSize(conn, 512<<10)
+		write := func(m message) bool {
+			// Write the message plus any queued input, then flush once.
+			err := proto.Write(bw, m.typ, m.payload)
+			for err == nil && len(s.out) > 0 {
+				m = <-s.out
+				err = proto.Write(bw, m.typ, m.payload)
+			}
+			if err == nil {
+				err = bw.Flush()
+			}
+			if err != nil {
+				conn.Close()
+				return false
+			}
+			return true
+		}
 		for {
+			// Input always goes before a waiting file chunk.
 			select {
 			case <-s.done:
 				return
 			case m := <-s.out:
-				if proto.Write(bw, m.typ, m.payload) != nil {
-					conn.Close()
+				if !write(m) {
 					return
 				}
-				// Batch whatever else is already queued, then flush once.
-				for len(s.out) > 0 {
-					m = <-s.out
-					proto.Write(bw, m.typ, m.payload)
+				continue
+			default:
+			}
+			select {
+			case <-s.done:
+				return
+			case m := <-s.out:
+				if !write(m) {
+					return
 				}
-				if bw.Flush() != nil {
-					conn.Close()
+			case m := <-s.bulk:
+				if !write(m) {
 					return
 				}
 			}
@@ -176,10 +322,17 @@ func (c *client) connectOnce() error {
 		if err != nil {
 			return err
 		}
+		if c.recv.Handle(typ, payload) {
+			continue
+		}
 		if typ == proto.MsgStatus {
 			c.mu.Lock()
 			c.agent = string(payload)
 			c.mu.Unlock()
+			continue
+		}
+		if typ == proto.MsgToast {
+			c.setToast(string(payload))
 			continue
 		}
 		if typ != proto.MsgFrame {
@@ -244,7 +397,8 @@ type game struct {
 	wheelX       float64
 	wheelY       float64
 
-	keysDown map[uint16]bool
+	keysDown  map[uint16]bool
+	suppressD bool
 
 	msgImg     *ebiten.Image
 	msgText    string
@@ -257,6 +411,12 @@ func (g *game) Update() error {
 	if !g.c.connected() || g.screen == nil {
 		g.releaseAll()
 		return nil
+	}
+	// Files dragged from Finder onto the window go to Windows.
+	if dropped := ebiten.DroppedFiles(); dropped != nil {
+		if items, err := xfer.ItemsFromFS(dropped); err == nil {
+			g.c.sendFiles(items)
+		}
 	}
 	if !ebiten.IsFocused() {
 		g.releaseAll()
@@ -332,8 +492,24 @@ func (g *game) handleMouse() {
 }
 
 func (g *game) handleKeys() {
+	// Cmd+Shift+D: fetch the files copied on Windows. The D key is kept from
+	// Windows until released, so the shortcut does nothing there.
+	meta := ebiten.IsKeyPressed(ebiten.KeyMetaLeft) || ebiten.IsKeyPressed(ebiten.KeyMetaRight)
+	shift := ebiten.IsKeyPressed(ebiten.KeyShiftLeft) || ebiten.IsKeyPressed(ebiten.KeyShiftRight)
+	if meta && shift && inpututil.IsKeyJustPressed(ebiten.KeyD) {
+		g.suppressD = true
+		g.c.send(proto.MsgFetchFiles, nil)
+		g.c.setToast("Dang lay file da copy tren Windows...")
+	}
+	if !ebiten.IsKeyPressed(ebiten.KeyD) {
+		g.suppressD = false
+	}
+
 	now := map[uint16]bool{}
 	for _, k := range inpututil.AppendPressedKeys(nil) {
+		if k == ebiten.KeyD && g.suppressD {
+			continue
+		}
 		if vk, ok := g.keymap[k]; ok {
 			now[vk] = true
 		}
@@ -390,13 +566,23 @@ func (g *game) Draw(screen *ebiten.Image) {
 	g.c.mu.Lock()
 	status, agent := g.c.status, g.c.agent
 	g.c.mu.Unlock()
+	var msg string
 	switch {
 	case status != "":
-		g.drawMessage(screen, status)
+		msg = status
 	case agent != "":
-		g.drawMessage(screen, agent)
+		msg = agent
 	case g.screen == nil:
-		g.drawMessage(screen, "Connected - waiting for first frame...")
+		msg = "Connected - waiting for first frame..."
+	}
+	if o := g.c.overlay(); o != "" {
+		if msg != "" {
+			msg += "\n"
+		}
+		msg += o
+	}
+	if msg != "" {
+		g.drawMessage(screen, msg)
 	}
 }
 

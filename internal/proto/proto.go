@@ -24,12 +24,23 @@ const (
 	// Server → client
 	MsgFrame  byte = 10 // JPEG image of the full screen
 	MsgStatus byte = 11 // UTF-8 text shown in the viewer; empty clears it
+	MsgToast  byte = 12 // UTF-8 short notice shown for a few seconds
 
 	// Client → server
 	MsgMouseMove   byte = 20 // x u16, y u16 — normalized 0..65535 across the screen
 	MsgMouseButton byte = 21 // button u8 (0=left,1=right,2=middle), down u8
 	MsgWheel       byte = 22 // dx i16, dy i16 — in Windows WHEEL_DELTA units (120 = one notch)
 	MsgKey         byte = 23 // vk u16 (Windows virtual-key code), down u8
+	MsgFetchFiles  byte = 24 // ask the agent to send the files copied (Ctrl+C) on Windows
+
+	// File transfer, either direction (see package xfer). A batch is sent
+	// sequentially: BatchStart, then per file FileStart, FileData…, FileEnd,
+	// then BatchEnd.
+	MsgBatchStart byte = 30 // files u32, total bytes u64
+	MsgFileStart  byte = 31 // size u64, then relative '/'-separated path (UTF-8)
+	MsgFileData   byte = 32 // raw bytes
+	MsgFileEnd    byte = 33 // empty
+	MsgBatchEnd   byte = 34 // empty
 )
 
 const (

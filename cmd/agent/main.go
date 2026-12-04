@@ -18,10 +18,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"remotewm/internal/proto"
 	"remotewm/internal/winhost"
+	"remotewm/internal/xfer"
 )
 
 var (
@@ -157,18 +159,43 @@ func handshake(conn net.Conn) error {
 	return proto.Write(conn, proto.MsgAuthOK, nil)
 }
 
+// peer is one connected viewer. Several goroutines (screen, file transfer,
+// notices) send to it, so writes go through send, one message at a time.
+type peer struct {
+	conn    net.Conn
+	mu      sync.Mutex
+	bw      *bufio.Writer
+	sending atomic.Bool // a file batch is going to the viewer
+}
+
+func (p *peer) send(typ byte, payload []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if err := proto.Write(p.bw, typ, payload); err != nil {
+		return err
+	}
+	return p.bw.Flush()
+}
+
+func (p *peer) toast(msg string) {
+	log.Printf("notice: %s", msg)
+	p.send(proto.MsgToast, []byte(msg))
+}
+
 func serve(conn net.Conn, inj *winhost.Injector) error {
 	defer conn.Close()
+	p := &peer{conn: conn, bw: bufio.NewWriterSize(conn, 512<<10)}
 	errc := make(chan error, 2)
 	done := make(chan struct{})
 	defer close(done)
 
-	go func() { errc <- streamScreen(conn, done) }()
-	go func() { errc <- readInput(conn, inj) }()
+	go func() { errc <- streamScreen(p, done) }()
+	go func() { errc <- readInput(p, inj) }()
 	return <-errc
 }
 
-func streamScreen(conn net.Conn, done <-chan struct{}) error {
+func streamScreen(p *peer, done <-chan struct{}) error {
 	var (
 		capr winhost.Capturer
 		img  *image.RGBA
@@ -176,7 +203,6 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 		buf  bytes.Buffer
 	)
 	defer capr.Close()
-	bw := bufio.NewWriterSize(conn, 256<<10)
 
 	interval := time.Second / time.Duration(max(1, *fps))
 	ticker := time.NewTicker(interval)
@@ -185,22 +211,7 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 
 	// Status shown in the viewer, re-evaluated about once a second.
 	status, sentStatus := "", ""
-	captureFailed := false
 	nextCheck := time.Time{}
-	sendStatus := func() error {
-		if status == sentStatus {
-			return nil
-		}
-		if status != "" {
-			log.Printf("status: %s", status)
-		}
-		sentStatus = status
-		conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		if err := proto.Write(bw, proto.MsgStatus, []byte(status)); err != nil {
-			return err
-		}
-		return bw.Flush()
-	}
 
 	for {
 		select {
@@ -210,12 +221,18 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 		}
 		var err error
 		img, err = capr.Capture(img, *scale)
-		captureFailed = err != nil
+		captureFailed := err != nil
 		if time.Now().After(nextCheck) || captureFailed {
 			nextCheck = time.Now().Add(time.Second)
 			status = agentStatus(captureFailed)
-			if err := sendStatus(); err != nil {
-				return err
+			if status != sentStatus {
+				if status != "" {
+					log.Printf("status: %s", status)
+				}
+				if err := p.send(proto.MsgStatus, []byte(status)); err != nil {
+					return err
+				}
+				sentStatus = status
 			}
 		}
 		if captureFailed {
@@ -231,14 +248,37 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: *quality}); err != nil {
 			return err
 		}
-		conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		if err := proto.Write(bw, proto.MsgFrame, buf.Bytes()); err != nil {
-			return err
-		}
-		if err := bw.Flush(); err != nil {
+		if err := p.send(proto.MsgFrame, buf.Bytes()); err != nil {
 			return err
 		}
 		lastSent = time.Now()
+	}
+}
+
+// sendClipboardFiles sends the files copied in Explorer to the viewer.
+func sendClipboardFiles(p *peer) {
+	if !p.sending.CompareAndSwap(false, true) {
+		p.toast("Dang gui file sang Mac, doi xong roi thu lai.")
+		return
+	}
+	defer p.sending.Store(false)
+
+	paths, err := winhost.ClipboardFiles()
+	if err != nil {
+		p.toast("Khong doc duoc clipboard Windows: " + err.Error())
+		return
+	}
+	if len(paths) == 0 {
+		p.toast("Chua copy file nao tren Windows. Chon file trong Explorer, nhan Cmd+C roi nhan lai Cmd+Shift+D.")
+		return
+	}
+	log.Printf("sending %d item(s) to the viewer: %v", len(paths), paths)
+	n, err := xfer.Send(xfer.ItemsFromPaths(paths), p.send, nil)
+	if err != nil {
+		log.Printf("send files: %v", err)
+		if n == 0 {
+			p.toast("Gui file that bai: " + err.Error())
+		}
 	}
 }
 
@@ -257,30 +297,48 @@ func agentStatus(captureFailed bool) string {
 	return ""
 }
 
-func readInput(conn net.Conn, inj *winhost.Injector) error {
-	br := bufio.NewReader(conn)
+func readInput(p *peer, inj *winhost.Injector) error {
+	recv := &xfer.Receiver{
+		Dir: winhost.DownloadsDir(),
+		OnDone: func(n int, first string, err error) {
+			log.Printf("received %d file(s) into %s (first: %s), err=%v", n, winhost.DownloadsDir(), first, err)
+			if err != nil {
+				p.toast(fmt.Sprintf("Loi khi luu file tren Windows (%d file da luu): %v", n, err))
+				return
+			}
+			p.toast(fmt.Sprintf("Da luu %d file vao thu muc Downloads tren Windows.", n))
+		},
+	}
+	defer recv.Abort()
+
+	br := bufio.NewReaderSize(p.conn, 512<<10)
 	for {
-		typ, p, err := proto.Read(br)
+		typ, payload, err := proto.Read(br)
 		if err != nil {
 			return err
 		}
+		if recv.Handle(typ, payload) {
+			continue
+		}
 		switch typ {
 		case proto.MsgMouseMove:
-			if x, y, err := proto.ParseMouseMove(p); err == nil {
+			if x, y, err := proto.ParseMouseMove(payload); err == nil {
 				inj.MouseMove(x, y)
 			}
 		case proto.MsgMouseButton:
-			if b, down, err := proto.ParseMouseButton(p); err == nil {
+			if b, down, err := proto.ParseMouseButton(payload); err == nil {
 				inj.MouseButton(b, down)
 			}
 		case proto.MsgWheel:
-			if dx, dy, err := proto.ParseWheel(p); err == nil {
+			if dx, dy, err := proto.ParseWheel(payload); err == nil {
 				inj.Wheel(dx, dy)
 			}
 		case proto.MsgKey:
-			if vk, down, err := proto.ParseKey(p); err == nil {
+			if vk, down, err := proto.ParseKey(payload); err == nil {
 				inj.Key(vk, down)
 			}
+		case proto.MsgFetchFiles:
+			go sendClipboardFiles(p)
 		}
 	}
 }
