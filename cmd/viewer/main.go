@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
+	"remotewm/internal/clipsync"
 	"remotewm/internal/proto"
 	"remotewm/internal/xfer"
 )
@@ -36,6 +38,7 @@ var (
 	addr     = flag.String("addr", "", "agent address, e.g. 192.168.1.20:7070")
 	password = flag.String("password", os.Getenv("REMOTEWM_PASSWORD"), "password, if the agent has one (or env REMOTEWM_PASSWORD)")
 	macKeys  = flag.Bool("mac-keys", true, "map Cmd→Ctrl and Ctrl→Win so Mac shortcuts work on Windows")
+	clipSync = flag.Bool("clipboard", true, "share the clipboard (text and images) with Windows")
 )
 
 func main() {
@@ -50,6 +53,16 @@ func main() {
 
 	c := newClient(*addr, *password)
 	c.reveal = true
+	if *clipSync {
+		if err := clipsync.Init(); err != nil {
+			log.Printf("clipboard sync off: %v", err)
+		} else {
+			c.clip = &clipsync.Syncer{
+				Send: func(b []byte) error { return c.sendBulk(proto.MsgClipboard, b) },
+				Logf: log.Printf,
+			}
+		}
+	}
 	go c.run()
 
 	g := &game{c: c, keymap: buildKeymap(*macKeys), keysDown: map[uint16]bool{}, buttonsDown: map[ebiten.MouseButton]bool{}}
@@ -88,9 +101,10 @@ type client struct {
 	toast      string // short notice, shown until toastUntil
 	toastUntil time.Time
 
-	recv      *xfer.Receiver // files coming from Windows
-	reveal    bool           // show received files in Finder
-	sending   atomic.Bool    // a file batch is going to Windows
+	recv      *xfer.Receiver   // files coming from Windows
+	reveal    bool             // show received files in Finder
+	clip      *clipsync.Syncer // nil when clipboard sharing is off
+	sending   atomic.Bool      // a file batch is going to Windows
 	sendDone  atomic.Int64
 	sendTotal atomic.Int64
 }
@@ -124,6 +138,23 @@ func (c *client) onReceived(n int, first string, err error) {
 	c.setToast(fmt.Sprintf("Da nhan %d file vao ~/Downloads", n))
 	if c.reveal && runtime.GOOS == "darwin" && first != "" {
 		exec.Command("open", "-R", first).Start() // show it in Finder
+	}
+}
+
+// sendBulk queues a large message (sent after pending input), waiting for
+// room in the queue. It fails if not connected.
+func (c *client) sendBulk(typ byte, payload []byte) error {
+	c.mu.Lock()
+	s := c.sess
+	c.mu.Unlock()
+	if s == nil {
+		return errors.New("not connected")
+	}
+	select {
+	case s.bulk <- message{typ, payload}:
+		return nil
+	case <-s.done:
+		return errors.New("disconnected")
 	}
 }
 
@@ -269,6 +300,15 @@ func (c *client) connectOnce() error {
 		c.recv.Abort()
 	}()
 
+	if c.clip != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go c.clip.Run(ctx)
+		// Offer what was copied on the Mac while disconnected; skipped if
+		// it was already sent before.
+		go c.clip.SendIfChanged(ctx)
+	}
+
 	// Writer: input events (first) and file chunks → agent.
 	go func() {
 		bw := bufio.NewWriterSize(conn, 512<<10)
@@ -329,6 +369,14 @@ func (c *client) connectOnce() error {
 			c.mu.Lock()
 			c.agent = string(payload)
 			c.mu.Unlock()
+			continue
+		}
+		if typ == proto.MsgClipboard {
+			if c.clip != nil {
+				if err := c.clip.Apply(context.Background(), payload); err != nil {
+					log.Printf("clipboard: apply: %v", err)
+				}
+			}
 			continue
 		}
 		if typ == proto.MsgToast {

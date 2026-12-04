@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"remotewm/internal/clipsync"
 	"remotewm/internal/proto"
 	"remotewm/internal/winhost"
 	"remotewm/internal/xfer"
@@ -42,6 +44,9 @@ var (
 	noUpdate    = flag.Bool("no-update", false, "do not update automatically")
 	showVersion = flag.Bool("version", false, "print the version and exit")
 )
+
+// clipboardOK is set when the Windows clipboard can be used.
+var clipboardOK bool
 
 // activePeer is the connected viewer, if any (for update notices).
 var activePeer atomic.Pointer[peer]
@@ -96,6 +101,11 @@ func main() {
 		log.Printf("to fix: open PowerShell with 'Run as administrator' and run: .\\agent.exe -install")
 	}
 	winhost.InitDPI()
+	if err := clipsync.Init(); err != nil {
+		log.Printf("clipboard sync off: %v", err)
+	} else {
+		clipboardOK = true
+	}
 
 	// Retry for a while: right after an update the previous version may
 	// still hold the port for a moment.
@@ -227,8 +237,19 @@ func serve(conn net.Conn, inj *winhost.Injector) error {
 	done := make(chan struct{})
 	defer close(done)
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clip *clipsync.Syncer
+	if clipboardOK {
+		clip = &clipsync.Syncer{
+			Send: func(b []byte) error { return p.send(proto.MsgClipboard, b) },
+			Logf: log.Printf,
+		}
+		go clip.Run(ctx)
+	}
+
 	go func() { errc <- streamScreen(p, done) }()
-	go func() { errc <- readInput(p, inj) }()
+	go func() { errc <- readInput(ctx, p, inj, clip) }()
 	return <-errc
 }
 
@@ -334,7 +355,7 @@ func agentStatus(captureFailed bool) string {
 	return ""
 }
 
-func readInput(p *peer, inj *winhost.Injector) error {
+func readInput(ctx context.Context, p *peer, inj *winhost.Injector, clip *clipsync.Syncer) error {
 	recv := &xfer.Receiver{
 		Dir: winhost.DownloadsDir(),
 		OnDone: func(n int, first string, err error) {
@@ -376,6 +397,12 @@ func readInput(p *peer, inj *winhost.Injector) error {
 			}
 		case proto.MsgFetchFiles:
 			go sendClipboardFiles(p)
+		case proto.MsgClipboard:
+			if clip != nil { // in order, so the newest copy wins
+				if err := clip.Apply(ctx, payload); err != nil {
+					log.Printf("clipboard: apply: %v", err)
+				}
+			}
 		}
 	}
 }

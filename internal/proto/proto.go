@@ -41,6 +41,9 @@ const (
 	MsgFileData   byte = 32 // raw bytes
 	MsgFileEnd    byte = 33 // empty
 	MsgBatchEnd   byte = 34 // empty
+
+	// Clipboard, either direction: [text length u32][UTF-8 text][PNG image].
+	MsgClipboard byte = 40
 )
 
 const (

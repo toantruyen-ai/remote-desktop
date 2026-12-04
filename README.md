@@ -57,6 +57,16 @@ Gỡ bỏ (PowerShell Admin): `.\agent.exe -uninstall`.
 
 > Agent chỉ chạy **sau khi đăng nhập**. Màn hình khoá/đăng nhập và hộp thoại UAC không điều khiển được; viewer sẽ báo khi gặp trường hợp này.
 
+## Clipboard chung
+
+Copy (⌘C) chữ hoặc hình trên Mac thì dán (Ctrl+V / ⌘V trong viewer) được trên Windows, và ngược lại.
+
+- Hỗ trợ chữ (kể cả tiếng Việt) và hình ảnh; tối đa 4 MB chữ, 24 MB hình.
+- Nội dung do trình quản lý mật khẩu (1Password, Bitwarden…) đánh dấu là bí mật **không** được gửi sang.
+- Mỗi lần viewer kết nối, nội dung đang copy trên Mac được gửi sang Windows (nếu chưa gửi trước đó).
+- Có độ trễ khoảng 1–2 giây sau khi copy. Copy **file** thì dùng ⌘⇧D (mục dưới), clipboard chỉ chứa chữ/hình.
+- Tắt: chạy viewer với `-clipboard=false`.
+
 ## Tự động cập nhật
 
 Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release.yml`) build `agent.exe` và tạo Release `v<số>`. Agent trên Windows cứ **10 phút** kiểm tra Release mới nhất một lần. Thấy bản mới thì nó tải về, kiểm tra SHA-256, thay file, **tự khởi động lại**. Viewer tự kết nối lại sau vài giây; không cần đăng nhập hay đụng vào máy Windows.
@@ -108,7 +118,7 @@ Dùng `-mac-keys=false` để gửi đúng phím vật lý (Cmd → Win, Ctrl �
 - Agent chạy quyền thường thì không điều khiển được cửa sổ chạy quyền Admin và màn hình UAC/khoá máy. Chạy `agent.exe` bằng "Run as administrator" nếu cần điều khiển app Admin (màn hình UAC/khoá máy vẫn không được — cần cài thành Windows service).
 - Dữ liệu không mã hoá: chỉ dùng trong mạng nhà. Dùng từ xa qua Internet thì đi qua VPN (vd Tailscale), **đừng mở port 7070 ra Internet**.
 - Truyền ảnh bằng JPEG toàn khung: đủ dùng trong mạng LAN, chưa tối ưu cho Internet.
-- Không có âm thanh; chưa đồng bộ clipboard dạng chữ.
+- Không có âm thanh.
 
 ## Cấu trúc mã
 
