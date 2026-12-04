@@ -9,12 +9,14 @@ import (
 	"flag"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	"image/jpeg"
 	"log"
 	"math"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,7 +73,8 @@ type client struct {
 
 	mu      sync.Mutex
 	sess    *session
-	status  string
+	status  string      // connection state, set by the viewer
+	agent   string      // message from the agent (MsgStatus)
 	pending *image.RGBA // newest decoded frame not yet uploaded to the GPU
 	pool    sync.Pool
 }
@@ -86,13 +89,13 @@ func (c *client) setStatus(s string) {
 
 func (c *client) run() {
 	for {
-		c.setStatus("Connecting to " + c.addr + " …")
+		c.setStatus("Connecting to " + c.addr + " ...")
 		err := c.connectOnce()
 		if errors.Is(err, errAuth) {
 			c.setStatus("Authentication failed: wrong password. Restart the viewer with the right -password.")
 			return
 		}
-		c.setStatus(fmt.Sprintf("Disconnected: %v — retrying…", err))
+		c.setStatus(fmt.Sprintf("Disconnected: %v\nRetrying...", err))
 		time.Sleep(2 * time.Second)
 	}
 }
@@ -132,6 +135,7 @@ func (c *client) connectOnce() error {
 	c.mu.Lock()
 	c.sess = s
 	c.status = ""
+	c.agent = ""
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -171,6 +175,12 @@ func (c *client) connectOnce() error {
 		typ, payload, err := proto.Read(br)
 		if err != nil {
 			return err
+		}
+		if typ == proto.MsgStatus {
+			c.mu.Lock()
+			c.agent = string(payload)
+			c.mu.Unlock()
+			continue
 		}
 		if typ != proto.MsgFrame {
 			continue
@@ -234,7 +244,10 @@ type game struct {
 	wheelX       float64
 	wheelY       float64
 
-	keysDown   map[uint16]bool
+	keysDown map[uint16]bool
+
+	msgImg     *ebiten.Image
+	msgText    string
 	repeatVK   uint16
 	repeatNext time.Time
 }
@@ -375,14 +388,46 @@ func (g *game) Draw(screen *ebiten.Image) {
 		screen.DrawImage(g.screen, nil)
 	}
 	g.c.mu.Lock()
-	status := g.c.status
+	status, agent := g.c.status, g.c.agent
 	g.c.mu.Unlock()
-	if status != "" || g.screen == nil {
-		if status == "" {
-			status = "Connected — waiting for first frame…"
-		}
-		ebitenutil.DebugPrint(screen, status)
+	switch {
+	case status != "":
+		g.drawMessage(screen, status)
+	case agent != "":
+		g.drawMessage(screen, agent)
+	case g.screen == nil:
+		g.drawMessage(screen, "Connected - waiting for first frame...")
 	}
+}
+
+// drawMessage shows text in a dark box at the top-left, sized so it stays
+// readable however large the remote screen is relative to the window.
+// The debug font is ASCII-only, so messages must be plain ASCII.
+func (g *game) drawMessage(screen *ebiten.Image, text string) {
+	lines := strings.Split(text, "\n")
+	cols := 0
+	for _, l := range lines {
+		cols = max(cols, len(l))
+	}
+	w, h := cols*6+16, len(lines)*16+12
+	if g.msgImg == nil || g.msgText != text {
+		if g.msgImg != nil {
+			g.msgImg.Deallocate()
+		}
+		g.msgImg = ebiten.NewImage(w, h)
+		g.msgImg.Fill(color.RGBA{0, 0, 0, 200})
+		ebitenutil.DebugPrintAt(g.msgImg, text, 8, 6)
+		g.msgText = text
+	}
+	// Logical pixels per window pixel: >1 when the remote screen is larger.
+	scale := 1.0
+	if ww, _ := ebiten.WindowSize(); ww > 0 && g.screen != nil {
+		scale = max(1, float64(g.fw)/float64(ww))
+	}
+	op := &ebiten.DrawImageOptions{}
+	op.GeoM.Scale(scale, scale)
+	op.GeoM.Translate(8*scale, 8*scale)
+	screen.DrawImage(g.msgImg, op)
 }
 
 // Layout makes the logical screen equal to the remote frame size; ebiten then

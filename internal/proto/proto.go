@@ -22,7 +22,8 @@ const (
 	MsgAuthFail  byte = 4 // S→C: empty
 
 	// Server → client
-	MsgFrame byte = 10 // JPEG image of the full screen
+	MsgFrame  byte = 10 // JPEG image of the full screen
+	MsgStatus byte = 11 // UTF-8 text shown in the viewer; empty clears it
 
 	// Client → server
 	MsgMouseMove   byte = 20 // x u16, y u16 — normalized 0..65535 across the screen

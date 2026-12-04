@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -54,12 +55,25 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if *install {
-		if err := installAutostart(); err != nil {
+		elevated, err := installAutostart()
+		if err != nil {
 			log.Fatalf("install: %v", err)
 		}
-		log.Printf("autostart installed: the agent will start in the background at every logon")
 		log.Printf("settings saved to %s", configPath())
 		log.Printf("keep agent.exe where it is now; if you move it, run -install again")
+		if elevated {
+			// Hand over to the task so the agent keeps running with admin
+			// rights after this window is closed.
+			stopOtherAgents()
+			if err := startTask(); err != nil {
+				log.Fatalf("installed, but could not start the task now: %v (it will start at next logon)", err)
+			}
+			log.Printf("autostart installed WITH administrator rights (Task Scheduler task %q)", taskName)
+			log.Printf("the agent is now running in the background; log: %s", filepath.Join(appDir(), "agent.log"))
+			return
+		}
+		log.Printf("autostart installed WITHOUT administrator rights: admin apps (and anything they keep in front) cannot be controlled")
+		log.Printf("to fix: open PowerShell with 'Run as administrator' and run: .\\agent.exe -install")
 	}
 	winhost.InitDPI()
 
@@ -71,6 +85,11 @@ func main() {
 	log.Printf("agent listening on %s (screen %dx%d)", *listenAddr, w, h)
 	if *password == "" {
 		log.Printf("no password set: anyone on this network can connect")
+	}
+	if winhost.SelfElevated() {
+		log.Printf("running as administrator: can control admin windows too")
+	} else {
+		log.Printf("running WITHOUT administrator rights: windows of admin apps cannot be controlled")
 	}
 	for _, ip := range localIPs() {
 		log.Printf("  connect from the Mac with: viewer -addr %s%s", ip, portOf(*listenAddr))
@@ -164,6 +183,25 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 	defer ticker.Stop()
 	lastSent := time.Time{}
 
+	// Status shown in the viewer, re-evaluated about once a second.
+	status, sentStatus := "", ""
+	captureFailed := false
+	nextCheck := time.Time{}
+	sendStatus := func() error {
+		if status == sentStatus {
+			return nil
+		}
+		if status != "" {
+			log.Printf("status: %s", status)
+		}
+		sentStatus = status
+		conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if err := proto.Write(bw, proto.MsgStatus, []byte(status)); err != nil {
+			return err
+		}
+		return bw.Flush()
+	}
+
 	for {
 		select {
 		case <-done:
@@ -172,7 +210,15 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 		}
 		var err error
 		img, err = capr.Capture(img, *scale)
-		if err != nil {
+		captureFailed = err != nil
+		if time.Now().After(nextCheck) || captureFailed {
+			nextCheck = time.Now().Add(time.Second)
+			status = agentStatus(captureFailed)
+			if err := sendStatus(); err != nil {
+				return err
+			}
+		}
+		if captureFailed {
 			continue // e.g. secure desktop; try again next tick
 		}
 		// Skip unchanged frames, but resend at least every 2s as a keepalive.
@@ -194,6 +240,21 @@ func streamScreen(conn net.Conn, done <-chan struct{}) error {
 		}
 		lastSent = time.Now()
 	}
+}
+
+// agentStatus explains, in the viewer, why control may not work right now.
+func agentStatus(captureFailed bool) string {
+	if captureFailed {
+		return "Windows dang o man hinh khoa / UAC: agent khong chup va dieu khien duoc man hinh nay."
+	}
+	if blocked, exe := winhost.InputBlocked(); blocked {
+		if exe == "" {
+			exe = "cua so dang chon"
+		}
+		return fmt.Sprintf("Bi chan: %s chay quyen Admin, agent thi khong -> chuot/phim khong co tac dung.\n"+
+			"Click sang cua so khac tren Windows, hoac cai lai agent: chay '.\\agent.exe -install' trong PowerShell 'Run as administrator'.", exe)
+	}
+	return ""
 }
 
 func readInput(conn net.Conn, inj *winhost.Injector) error {

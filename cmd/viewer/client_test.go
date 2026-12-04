@@ -45,6 +45,7 @@ func fakeAgent(t *testing.T, password string) (addr string, events chan [2]any) 
 		var buf bytes.Buffer
 		jpeg.Encode(&buf, img, nil)
 		proto.Write(conn, proto.MsgFrame, buf.Bytes())
+		proto.Write(conn, proto.MsgStatus, []byte("blocked"))
 
 		for {
 			typ, p, err := proto.Read(conn)
@@ -75,6 +76,19 @@ func TestClientEndToEnd(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("no frame received")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	for {
+		c.mu.Lock()
+		got := c.agent
+		c.mu.Unlock()
+		if got == "blocked" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent status not received, got %q", got)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
