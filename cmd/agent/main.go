@@ -233,6 +233,8 @@ func serve(conn net.Conn, inj *winhost.Injector) error {
 	p := &peer{conn: conn, bw: bufio.NewWriterSize(conn, 512<<10)}
 	activePeer.Store(p)
 	defer activePeer.CompareAndSwap(p, nil)
+	// Tell the viewer which build it is talking to (shown for a few seconds).
+	go p.send(proto.MsgToast, []byte("Agent v"+version+" (tu dong cap nhat: "+updateState()+")"))
 	errc := make(chan error, 2)
 	done := make(chan struct{})
 	defer close(done)

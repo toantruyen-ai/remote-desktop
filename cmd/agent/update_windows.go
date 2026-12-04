@@ -30,6 +30,18 @@ var version = "dev"
 
 const updateInterval = 10 * time.Minute
 
+// updateState describes, in plain ASCII for the viewer, whether this build
+// updates itself.
+func updateState() string {
+	switch {
+	case *noUpdate:
+		return "tat (-no-update)"
+	case version == "dev":
+		return "KHONG - ban build tay, hay cai agent.exe tu trang Releases"
+	}
+	return "bat"
+}
+
 // assetName is the release file for this CPU.
 func assetName() string {
 	if runtime.GOARCH == "arm64" {
