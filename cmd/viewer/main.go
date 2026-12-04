@@ -43,16 +43,38 @@ var (
 
 func main() {
 	flag.Parse()
+	// Without -addr (e.g. opened from Finder) use the address saved by the
+	// last successful connection, or ask for one.
+	saved := loadSettings()
+	pwSet := false
+	flag.Visit(func(f *flag.Flag) { pwSet = pwSet || f.Name == "password" })
 	if *addr == "" {
-		fmt.Fprintln(os.Stderr, "usage: viewer -addr HOST[:7070] [-password SECRET]")
-		os.Exit(2)
+		*addr = saved.Addr
+		if !pwSet && *password == "" {
+			*password = saved.Password
+		}
 	}
-	if _, _, err := net.SplitHostPort(*addr); err != nil {
-		*addr = net.JoinHostPort(*addr, "7070")
+	if *addr == "" {
+		a, err := askAddr("")
+		if err != nil {
+			if !errors.Is(err, errCanceled) {
+				fmt.Fprintln(os.Stderr, "usage: viewer -addr HOST[:7070] [-password SECRET]")
+				os.Exit(2)
+			}
+			return
+		}
+		*addr = a
 	}
+	*addr = normalizeAddr(*addr)
 
 	c := newClient(*addr, *password)
 	c.reveal = true
+	c.interactive = true
+	c.onAuthOK = func(addr, password string) {
+		if err := saveSettings(settings{Addr: addr, Password: password}); err != nil {
+			log.Printf("save settings: %v", err)
+		}
+	}
 	if *clipSync {
 		if err := clipsync.Init(); err != nil {
 			log.Printf("clipboard sync off: %v", err)
@@ -65,7 +87,8 @@ func main() {
 	}
 	go c.run()
 
-	g := &game{c: c, keymap: buildKeymap(*macKeys), keysDown: map[uint16]bool{}, buttonsDown: map[ebiten.MouseButton]bool{}}
+	g := &game{c: c, keymap: buildKeymap(*macKeys), keysDown: map[uint16]bool{}, suppress: map[ebiten.Key]bool{}, buttonsDown: map[ebiten.MouseButton]bool{}}
+	g.title = *addr
 	ebiten.SetWindowTitle("Remote — " + *addr)
 	ebiten.SetWindowSize(1280, 800)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
@@ -89,9 +112,14 @@ type session struct {
 }
 
 type client struct {
-	addr, password string
+	mu             sync.Mutex
+	addr, password string   // guarded by mu: can change at runtime
+	conn           net.Conn // current connection, closed to switch address
 
-	mu      sync.Mutex
+	interactive bool                        // may show dialogs (password, address)
+	onAuthOK    func(addr, password string) // called after each successful login
+	asking      atomic.Bool                 // a dialog is open
+
 	sess    *session
 	status  string      // connection state, set by the viewer
 	agent   string      // message from the agent (MsgStatus)
@@ -242,26 +270,96 @@ func (c *client) setStatus(s string) {
 	c.mu.Unlock()
 }
 
+func (c *client) target() (addr, password string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.addr, c.password
+}
+
+// changeAddr switches to another agent: the current connection is dropped
+// and run() reconnects to the new address.
+func (c *client) changeAddr(addr string) {
+	c.mu.Lock()
+	c.addr = addr
+	conn := c.conn
+	c.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
+}
+
+// askNewAddr lets the user type another agent address (Cmd+Shift+A).
+func (c *client) askNewAddr() {
+	if !c.interactive || !c.asking.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.asking.Store(false)
+		cur, _ := c.target()
+		if host, port, err := net.SplitHostPort(cur); err == nil && port == "7070" {
+			cur = host
+		}
+		if a, err := askAddr(cur); err == nil {
+			c.changeAddr(a)
+		}
+	}()
+}
+
+const hintAddr = "\n(Cmd+Shift+A: doi dia chi IP)"
+
 func (c *client) run() {
 	for {
-		c.setStatus("Connecting to " + c.addr + " ...")
+		addr, _ := c.target()
+		c.setStatus("Connecting to " + addr + " ..." + hintAddr)
 		err := c.connectOnce()
 		if errors.Is(err, errAuth) {
-			c.setStatus("Authentication failed: wrong password. Restart the viewer with the right -password.")
-			return
+			if !c.interactive {
+				c.setStatus("Authentication failed: wrong password. Restart the viewer with the right -password.")
+				return
+			}
+			c.setStatus("Sai mat khau." + hintAddr)
+			c.asking.Store(true)
+			pw, err := askText("Mật khẩu của agent "+addr+":", "", true)
+			c.asking.Store(false)
+			if err == nil {
+				c.mu.Lock()
+				c.password = pw
+				c.mu.Unlock()
+				continue
+			}
+			c.setStatus("Sai mat khau. Mo lai app de nhap lai." + hintAddr)
+			for a, _ := c.target(); a == addr; a, _ = c.target() {
+				time.Sleep(500 * time.Millisecond) // wait for Cmd+Shift+A
+			}
+			continue
 		}
-		c.setStatus(fmt.Sprintf("Disconnected: %v\nRetrying...", err))
+		c.setStatus(fmt.Sprintf("Disconnected: %v\nRetrying...", err) + hintAddr)
 		time.Sleep(2 * time.Second)
 	}
 }
 
 func (c *client) connectOnce() error {
+	addr, password := c.target()
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
-	conn, err := dialer.Dial("tcp", c.addr)
+	conn, err := dialer.Dial("tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	c.mu.Lock()
+	if c.addr != addr { // changed while dialing
+		c.mu.Unlock()
+		return errors.New("address changed")
+	}
+	c.conn = conn
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.conn == conn {
+			c.conn = nil
+		}
+		c.mu.Unlock()
+	}()
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		tcp.SetNoDelay(true)
 	}
@@ -275,7 +373,7 @@ func (c *client) connectOnce() error {
 	if typ != proto.MsgChallenge {
 		return fmt.Errorf("unexpected message %d", typ)
 	}
-	if err := proto.Write(conn, proto.MsgAuth, proto.AuthMAC(c.password, nonce)); err != nil {
+	if err := proto.Write(conn, proto.MsgAuth, proto.AuthMAC(password, nonce)); err != nil {
 		return err
 	}
 	if typ, _, err = proto.Read(conn); err != nil {
@@ -285,6 +383,9 @@ func (c *client) connectOnce() error {
 		return errAuth
 	}
 	conn.SetDeadline(time.Time{})
+	if c.onAuthOK != nil {
+		c.onAuthOK(addr, password)
+	}
 
 	s := &session{out: make(chan message, 1024), bulk: make(chan message, 4), done: make(chan struct{})}
 	c.mu.Lock()
@@ -445,8 +546,9 @@ type game struct {
 	wheelX       float64
 	wheelY       float64
 
-	keysDown  map[uint16]bool
-	suppressD bool
+	keysDown map[uint16]bool
+	suppress map[ebiten.Key]bool // shortcut keys kept from Windows until released
+	title    string
 
 	msgImg     *ebiten.Image
 	msgText    string
@@ -456,6 +558,14 @@ type game struct {
 
 func (g *game) Update() error {
 	g.uploadFrame()
+	if addr, _ := g.c.target(); addr != g.title {
+		g.title = addr
+		ebiten.SetWindowTitle("Remote — " + addr)
+	}
+	// Cmd+Shift+A works even while disconnected, to fix a wrong address.
+	if g.shortcut(ebiten.KeyA) {
+		g.c.askNewAddr()
+	}
 	if !g.c.connected() || g.screen == nil {
 		g.releaseAll()
 		return nil
@@ -539,23 +649,34 @@ func (g *game) handleMouse() {
 	}
 }
 
+// shortcut reports a fresh Cmd+Shift+key press. The key is then kept from
+// Windows until released, so the shortcut does nothing there.
+func (g *game) shortcut(k ebiten.Key) bool {
+	meta := ebiten.IsKeyPressed(ebiten.KeyMetaLeft) || ebiten.IsKeyPressed(ebiten.KeyMetaRight)
+	shift := ebiten.IsKeyPressed(ebiten.KeyShiftLeft) || ebiten.IsKeyPressed(ebiten.KeyShiftRight)
+	if meta && shift && inpututil.IsKeyJustPressed(k) {
+		g.suppress[k] = true
+		return true
+	}
+	return false
+}
+
 func (g *game) handleKeys() {
 	// Cmd+Shift+D: fetch the files copied on Windows. The D key is kept from
 	// Windows until released, so the shortcut does nothing there.
-	meta := ebiten.IsKeyPressed(ebiten.KeyMetaLeft) || ebiten.IsKeyPressed(ebiten.KeyMetaRight)
-	shift := ebiten.IsKeyPressed(ebiten.KeyShiftLeft) || ebiten.IsKeyPressed(ebiten.KeyShiftRight)
-	if meta && shift && inpututil.IsKeyJustPressed(ebiten.KeyD) {
-		g.suppressD = true
+	if g.shortcut(ebiten.KeyD) {
 		g.c.send(proto.MsgFetchFiles, nil)
 		g.c.setToast("Dang lay file da copy tren Windows...")
 	}
-	if !ebiten.IsKeyPressed(ebiten.KeyD) {
-		g.suppressD = false
+	for k := range g.suppress {
+		if !ebiten.IsKeyPressed(k) {
+			delete(g.suppress, k)
+		}
 	}
 
 	now := map[uint16]bool{}
 	for _, k := range inpututil.AppendPressedKeys(nil) {
-		if k == ebiten.KeyD && g.suppressD {
+		if g.suppress[k] {
 			continue
 		}
 		if vk, ok := g.keymap[k]; ok {

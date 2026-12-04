@@ -32,11 +32,17 @@ agent listening on :7070 (screen 1920x1080)
   connect from the Mac with: viewer -addr 192.168.1.20:7070
 ```
 
-**2. Trên Mac:**
+**2. Trên Mac** — cài app một lần:
 
 ```sh
-./dist/viewer -addr 192.168.1.20
+make install    # tạo dist/RemoteWin.app và copy vào /Applications
 ```
+
+Mở **RemoteWin** từ Launchpad/Applications. Lần đầu app hỏi IP máy Windows; kết nối thành công thì IP (và mật khẩu nếu có) được lưu ở `~/Library/Application Support/remotewm/viewer.json`, lần sau mở là tự kết nối.
+
+- Đổi IP: bấm **⌘⇧A** trong cửa sổ app (dùng được cả khi đang mất kết nối).
+- Sai mật khẩu: app tự hiện hộp thoại hỏi lại.
+- Vẫn chạy được bằng dòng lệnh: `./dist/viewer -addr 192.168.1.20` (cờ `-addr`/`-password` ghi đè giá trị đã lưu).
 
 Muốn có mật khẩu (nên đặt nếu hay dùng Wi-Fi chung) thì chạy agent với `-password "abc"` và viewer với `-password "abc"`. Không đặt thì ai cùng mạng cũng kết nối được.
 
@@ -74,7 +80,7 @@ Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release.
 - Chỉ bản tải từ **Releases** mới tự cập nhật. Bản build tay (`make agent`) mang nhãn `dev` và không tự cập nhật.
 - Xem phiên bản: `.\agent.exe -version`. Tắt tự cập nhật: thêm `-no-update`.
 - Repo phải ở chế độ **Public** thì agent mới tải được Release mà không cần đăng nhập GitHub.
-- Sửa file `.md` không tạo bản mới. Viewer (Mac) vẫn build tay bằng `make viewer`; nhớ build lại khi đổi giao thức.
+- Sửa file `.md` không tạo bản mới. Viewer (Mac) vẫn build tay bằng `make install`; nhớ build lại khi đổi giao thức.
 
 **Cài lần đầu** (một lần duy nhất): tải `agent.exe` ở trang Releases của repo, đặt vào thư mục cố định, rồi chạy `.\agent.exe -install` trong PowerShell "Run as administrator".
 
