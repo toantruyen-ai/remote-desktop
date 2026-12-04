@@ -12,7 +12,7 @@ Kết nối TCP đơn giản, dành cho dùng cá nhân trong mạng nhà. Mật
 ## Build (trên Mac)
 
 ```sh
-make            # tạo dist/viewer (Mac) và dist/agent.exe (Windows x64)
+make            # tạo dist/viewer (Mac) và dist/agent.exe (Windows x64, bản dev)
 make agent-arm64  # nếu máy Windows dùng chip ARM
 make test
 ```
@@ -56,6 +56,17 @@ cd C:\Tools\remotewm
 Gỡ bỏ (PowerShell Admin): `.\agent.exe -uninstall`.
 
 > Agent chỉ chạy **sau khi đăng nhập**. Màn hình khoá/đăng nhập và hộp thoại UAC không điều khiển được; viewer sẽ báo khi gặp trường hợp này.
+
+## Tự động cập nhật
+
+Mỗi lần push lên nhánh `main`, GitHub Actions (`.github/workflows/release.yml`) build `agent.exe` và tạo Release `v<số>`. Agent trên Windows cứ **10 phút** kiểm tra Release mới nhất một lần. Thấy bản mới thì nó tải về, kiểm tra SHA-256, thay file, **tự khởi động lại**. Viewer tự kết nối lại sau vài giây; không cần đăng nhập hay đụng vào máy Windows.
+
+- Chỉ bản tải từ **Releases** mới tự cập nhật. Bản build tay (`make agent`) mang nhãn `dev` và không tự cập nhật.
+- Xem phiên bản: `.\agent.exe -version`. Tắt tự cập nhật: thêm `-no-update`.
+- Repo phải ở chế độ **Public** thì agent mới tải được Release mà không cần đăng nhập GitHub.
+- Sửa file `.md` không tạo bản mới. Viewer (Mac) vẫn build tay bằng `make viewer`; nhớ build lại khi đổi giao thức.
+
+**Cài lần đầu** (một lần duy nhất): tải `agent.exe` ở trang Releases của repo, đặt vào thư mục cố định, rồi chạy `.\agent.exe -install` trong PowerShell "Run as administrator".
 
 ## Copy file qua lại
 
