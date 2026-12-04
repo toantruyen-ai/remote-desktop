@@ -31,20 +31,44 @@ var (
 	fps        = flag.Int("fps", 20, "max frames per second")
 	quality    = flag.Int("quality", 70, "JPEG quality 1-100")
 	scale      = flag.Float64("scale", 1.0, "downscale factor for the stream, e.g. 0.5 (0 < scale <= 1)")
+
+	install    = flag.Bool("install", false, "save these settings and start the agent automatically at Windows logon")
+	uninstall  = flag.Bool("uninstall", false, "stop starting at logon and delete the saved settings")
+	background = flag.Bool("background", false, "run without a console window, logging to %AppData%\\remotewm\\agent.log (used by autostart)")
 )
 
 func main() {
 	flag.Parse()
+	explicit := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+
+	if *uninstall {
+		if err := uninstallAutostart(); err != nil {
+			log.Fatalf("uninstall: %v", err)
+		}
+		fmt.Println("Autostart removed and saved settings deleted. A copy already running keeps running until you sign out or end it in Task Manager.")
+		return
+	}
+	if *background {
+		goBackground()
+	}
+	if err := loadConfig(explicit); err != nil {
+		log.Fatalf("config: %v", err)
+	}
 	if len(*password) < 6 {
 		log.Fatal("set a password of at least 6 characters with -password or REMOTEWM_PASSWORD")
 	}
+	if *install {
+		if err := installAutostart(); err != nil {
+			log.Fatalf("install: %v", err)
+		}
+		log.Printf("autostart installed: the agent will start in the background at every logon")
+		log.Printf("settings saved to %s (password encrypted for this Windows user)", configPath())
+		log.Printf("keep agent.exe where it is now; if you move it, run -install again")
+	}
 	winhost.InitDPI()
 
-	cfgDir, err := os.UserConfigDir()
-	if err != nil {
-		cfgDir = "."
-	}
-	cert, fp, err := proto.LoadOrCreateCert(filepath.Join(cfgDir, "remotewm", "agent.pem"))
+	cert, fp, err := proto.LoadOrCreateCert(filepath.Join(appDir(), "agent.pem"))
 	if err != nil {
 		log.Fatalf("certificate: %v", err)
 	}

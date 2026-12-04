@@ -43,6 +43,25 @@ certificate fingerprint: 3F2A:91C0:...
 
 Có thể đặt biến môi trường `REMOTEWM_PASSWORD` / `REMOTEWM_FINGERPRINT` thay cho tham số.
 
+## Tự khởi động cùng Windows
+
+Đặt `agent.exe` vào chỗ cố định (vd `C:\Tools\remotewm\agent.exe`), rồi chạy **một lần**:
+
+```powershell
+.\agent.exe -install -password "mat-khau-cua-ban"
+```
+
+Lệnh này:
+- lưu cấu hình vào `%AppData%\remotewm\config.json`, mật khẩu được mã hoá bằng DPAPI nên chỉ user Windows này đọc được;
+- thêm agent vào mục `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, để mỗi lần bạn **đăng nhập** Windows agent tự chạy ngầm (`-background`, không có cửa sổ);
+- chạy agent luôn và in fingerprint/IP như bình thường.
+
+Khi chạy ngầm, log ghi vào `%AppData%\remotewm\agent.log`. Các cờ `-fps`, `-quality`, `-scale`, `-listen` truyền kèm `-install` cũng được lưu lại. Muốn đổi thì chạy `-install` lần nữa với giá trị mới.
+
+Gỡ tự khởi động: `.\agent.exe -uninstall` (agent đang chạy thì kết thúc trong Task Manager).
+
+> Agent chỉ chạy **sau khi đăng nhập**, không chạy ở màn hình đăng nhập. Muốn điều khiển cả lúc chưa đăng nhập thì phải viết thành Windows service, phức tạp hơn nhiều. Nên bật tự đăng nhập Windows nếu cần.
+
 ## Tuỳ chọn agent
 
 | Cờ | Mặc định | Ý nghĩa |
