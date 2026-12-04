@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/tls"
 	"flag"
 	"fmt"
 	"image"
@@ -17,7 +16,6 @@ import (
 	"log"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -27,7 +25,7 @@ import (
 
 var (
 	listenAddr = flag.String("listen", ":7070", "address to listen on")
-	password   = flag.String("password", os.Getenv("REMOTEWM_PASSWORD"), "shared password (or env REMOTEWM_PASSWORD)")
+	password   = flag.String("password", os.Getenv("REMOTEWM_PASSWORD"), "optional password (or env REMOTEWM_PASSWORD); empty = no password")
 	fps        = flag.Int("fps", 20, "max frames per second")
 	quality    = flag.Int("quality", 70, "JPEG quality 1-100")
 	scale      = flag.Float64("scale", 1.0, "downscale factor for the stream, e.g. 0.5 (0 < scale <= 1)")
@@ -55,33 +53,25 @@ func main() {
 	if err := loadConfig(explicit); err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	if len(*password) < 6 {
-		log.Fatal("set a password of at least 6 characters with -password or REMOTEWM_PASSWORD")
-	}
 	if *install {
 		if err := installAutostart(); err != nil {
 			log.Fatalf("install: %v", err)
 		}
 		log.Printf("autostart installed: the agent will start in the background at every logon")
-		log.Printf("settings saved to %s (password encrypted for this Windows user)", configPath())
+		log.Printf("settings saved to %s", configPath())
 		log.Printf("keep agent.exe where it is now; if you move it, run -install again")
 	}
 	winhost.InitDPI()
 
-	cert, fp, err := proto.LoadOrCreateCert(filepath.Join(appDir(), "agent.pem"))
-	if err != nil {
-		log.Fatalf("certificate: %v", err)
-	}
-	ln, err := tls.Listen("tcp", *listenAddr, &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS13,
-	})
+	ln, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
 	w, h := winhost.ScreenSize()
 	log.Printf("agent listening on %s (screen %dx%d)", *listenAddr, w, h)
-	log.Printf("certificate fingerprint: %s", fp)
+	if *password == "" {
+		log.Printf("no password set: anyone on this network can connect")
+	}
 	for _, ip := range localIPs() {
 		log.Printf("  connect from the Mac with: viewer -addr %s%s", ip, portOf(*listenAddr))
 	}
@@ -140,7 +130,7 @@ func handshake(conn net.Conn) error {
 	if err != nil {
 		return err
 	}
-	if typ != proto.MsgAuth || !hmac.Equal(mac, proto.AuthMAC(*password, nonce)) {
+	if typ != proto.MsgAuth || (*password != "" && !hmac.Equal(mac, proto.AuthMAC(*password, nonce))) {
 		time.Sleep(time.Second) // slow down guessing
 		proto.Write(conn, proto.MsgAuthFail, nil)
 		return fmt.Errorf("wrong password")

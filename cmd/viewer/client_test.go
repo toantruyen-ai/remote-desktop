@@ -3,11 +3,10 @@ package main
 import (
 	"bytes"
 	"crypto/hmac"
-	"crypto/tls"
 	"image"
 	"image/color"
 	"image/jpeg"
-	"path/filepath"
+	"net"
 	"testing"
 	"time"
 
@@ -15,13 +14,9 @@ import (
 )
 
 // fakeAgent speaks the agent side of the protocol over TLS on loopback.
-func fakeAgent(t *testing.T, password string) (addr, fp string, events chan [2]any) {
+func fakeAgent(t *testing.T, password string) (addr string, events chan [2]any) {
 	t.Helper()
-	cert, fp, err := proto.LoadOrCreateCert(filepath.Join(t.TempDir(), "agent.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,12 +54,12 @@ func fakeAgent(t *testing.T, password string) (addr, fp string, events chan [2]a
 			events <- [2]any{typ, p}
 		}
 	}()
-	return ln.Addr().String(), fp, events
+	return ln.Addr().String(), events
 }
 
 func TestClientEndToEnd(t *testing.T) {
-	addr, fp, events := fakeAgent(t, "s3cret!")
-	c := &client{addr: addr, password: "s3cret!", pin: fp}
+	addr, events := fakeAgent(t, "s3cret!")
+	c := &client{addr: addr, password: "s3cret!"}
 	go c.connectOnce()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -97,18 +92,10 @@ func TestClientEndToEnd(t *testing.T) {
 }
 
 func TestWrongPassword(t *testing.T) {
-	addr, fp, _ := fakeAgent(t, "right-pass")
-	c := &client{addr: addr, password: "wrong-pass", pin: fp}
+	addr, _ := fakeAgent(t, "right-pass")
+	c := &client{addr: addr, password: "wrong-pass"}
 	if err := c.connectOnce(); err != errAuth {
 		t.Fatalf("want errAuth, got %v", err)
-	}
-}
-
-func TestFingerprintMismatch(t *testing.T) {
-	addr, _, _ := fakeAgent(t, "pw")
-	c := &client{addr: addr, password: "pw", pin: "DEAD:BEEF"}
-	if err := c.connectOnce(); err == nil {
-		t.Fatal("expected TLS pin failure")
 	}
 }
 

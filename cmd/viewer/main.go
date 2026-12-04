@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,23 +26,22 @@ import (
 )
 
 var (
-	addr        = flag.String("addr", "", "agent address, e.g. 192.168.1.20:7070")
-	password    = flag.String("password", os.Getenv("REMOTEWM_PASSWORD"), "shared password (or env REMOTEWM_PASSWORD)")
-	fingerprint = flag.String("fingerprint", os.Getenv("REMOTEWM_FINGERPRINT"), "expected agent certificate fingerprint (recommended)")
-	macKeys     = flag.Bool("mac-keys", true, "map Cmd→Ctrl and Ctrl→Win so Mac shortcuts work on Windows")
+	addr     = flag.String("addr", "", "agent address, e.g. 192.168.1.20:7070")
+	password = flag.String("password", os.Getenv("REMOTEWM_PASSWORD"), "password, if the agent has one (or env REMOTEWM_PASSWORD)")
+	macKeys  = flag.Bool("mac-keys", true, "map Cmd→Ctrl and Ctrl→Win so Mac shortcuts work on Windows")
 )
 
 func main() {
 	flag.Parse()
-	if *addr == "" || *password == "" {
-		fmt.Fprintln(os.Stderr, "usage: viewer -addr HOST:7070 -password SECRET [-fingerprint XXXX:...]")
+	if *addr == "" {
+		fmt.Fprintln(os.Stderr, "usage: viewer -addr HOST[:7070] [-password SECRET]")
 		os.Exit(2)
 	}
 	if _, _, err := net.SplitHostPort(*addr); err != nil {
 		*addr = net.JoinHostPort(*addr, "7070")
 	}
 
-	c := &client{addr: *addr, password: *password, pin: *fingerprint}
+	c := &client{addr: *addr, password: *password}
 	go c.run()
 
 	g := &game{c: c, keymap: buildKeymap(*macKeys), keysDown: map[uint16]bool{}, buttonsDown: map[ebiten.MouseButton]bool{}}
@@ -69,7 +67,7 @@ type session struct {
 }
 
 type client struct {
-	addr, password, pin string
+	addr, password string
 
 	mu      sync.Mutex
 	sess    *session
@@ -101,12 +99,12 @@ func (c *client) run() {
 
 func (c *client) connectOnce() error {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", c.addr, proto.ClientTLSConfig(c.pin))
+	conn, err := dialer.Dial("tcp", c.addr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+	if tcp, ok := conn.(*net.TCPConn); ok {
 		tcp.SetNoDelay(true)
 	}
 

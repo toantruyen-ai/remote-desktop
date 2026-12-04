@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -22,14 +20,13 @@ const (
 	runValue   = "remotewm-agent"
 )
 
-// savedConfig is stored in %AppData%\remotewm\config.json. The password is
-// encrypted with DPAPI, so only this Windows user on this machine can read it.
+// savedConfig is stored in %AppData%\remotewm\config.json.
 type savedConfig struct {
-	Listen            string  `json:"listen"`
-	FPS               int     `json:"fps"`
-	Quality           int     `json:"quality"`
-	Scale             float64 `json:"scale"`
-	PasswordProtected string  `json:"password_dpapi"`
+	Listen   string  `json:"listen"`
+	FPS      int     `json:"fps"`
+	Quality  int     `json:"quality"`
+	Scale    float64 `json:"scale"`
+	Password string  `json:"password"`
 }
 
 func appDir() string {
@@ -43,13 +40,9 @@ func appDir() string {
 func configPath() string { return filepath.Join(appDir(), "config.json") }
 
 func saveConfig() error {
-	enc, err := dpapiProtect([]byte(*password))
-	if err != nil {
-		return fmt.Errorf("encrypt password: %w", err)
-	}
 	cfg := savedConfig{
 		Listen: *listenAddr, FPS: *fps, Quality: *quality, Scale: *scale,
-		PasswordProtected: base64.StdEncoding.EncodeToString(enc),
+		Password: *password,
 	}
 	data, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.MkdirAll(appDir(), 0o700); err != nil {
@@ -84,16 +77,8 @@ func loadConfig(explicit map[string]bool) error {
 	if !explicit["scale"] && cfg.Scale > 0 {
 		*scale = cfg.Scale
 	}
-	if !explicit["password"] && *password == "" && cfg.PasswordProtected != "" {
-		enc, err := base64.StdEncoding.DecodeString(cfg.PasswordProtected)
-		if err != nil {
-			return err
-		}
-		pw, err := dpapiUnprotect(enc)
-		if err != nil {
-			return fmt.Errorf("decrypt saved password: %w", err)
-		}
-		*password = string(pw)
+	if !explicit["password"] && *password == "" {
+		*password = cfg.Password
 	}
 	return nil
 }
@@ -148,27 +133,4 @@ func goBackground() {
 		log.SetOutput(io.Discard)
 	}
 	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
-}
-
-func dpapiProtect(data []byte) ([]byte, error) {
-	in := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
-	var out windows.DataBlob
-	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return nil, err
-	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
-}
-
-func dpapiUnprotect(data []byte) ([]byte, error) {
-	if len(data) == 0 {
-		return nil, errors.New("empty")
-	}
-	in := windows.DataBlob{Size: uint32(len(data)), Data: &data[0]}
-	var out windows.DataBlob
-	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
-		return nil, err
-	}
-	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
-	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }

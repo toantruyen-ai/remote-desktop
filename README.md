@@ -7,7 +7,7 @@ Hai chương trình viết bằng Go:
 | `agent.exe` | Windows | Chụp màn hình → nén JPEG → gửi đi; nhận chuột/phím → giả lập bằng `SendInput` |
 | `viewer` | Mac | Mở cửa sổ hiện màn hình Windows, gửi chuột/phím sang |
 
-Kết nối qua TCP có mã hoá TLS 1.3, xác thực bằng mật khẩu (HMAC challenge, mật khẩu không truyền qua mạng).
+Kết nối TCP đơn giản, dành cho dùng cá nhân trong mạng nhà. Mật khẩu là tuỳ chọn.
 
 ## Build (trên Mac)
 
@@ -22,39 +22,36 @@ make test
 **1. Trên Windows** — copy `dist/agent.exe` sang, mở PowerShell:
 
 ```powershell
-.\agent.exe -password "mat-khau-cua-ban"
+.\agent.exe
 ```
 
-Lần đầu Windows Firewall sẽ hỏi — chọn cho phép mạng *Private*. Agent in ra địa chỉ IP và **fingerprint** của chứng chỉ, ví dụ:
+Lần đầu Windows Firewall sẽ hỏi — chọn cho phép mạng *Private*. Agent in ra địa chỉ IP, ví dụ:
 
 ```
 agent listening on :7070 (screen 1920x1080)
-certificate fingerprint: 3F2A:91C0:...
   connect from the Mac with: viewer -addr 192.168.1.20:7070
 ```
 
 **2. Trên Mac:**
 
 ```sh
-./dist/viewer -addr 192.168.1.20:7070 -password "mat-khau-cua-ban" -fingerprint "3F2A:91C0:..."
+./dist/viewer -addr 192.168.1.20
 ```
 
-`-fingerprint` không bắt buộc nhưng nên dùng: nó đảm bảo bạn đang nói chuyện đúng với máy Windows của mình (chống MITM). Fingerprint được lưu cố định tại `%AppData%\remotewm\agent.pem` nên không đổi giữa các lần chạy.
-
-Có thể đặt biến môi trường `REMOTEWM_PASSWORD` / `REMOTEWM_FINGERPRINT` thay cho tham số.
+Muốn có mật khẩu (nên đặt nếu hay dùng Wi-Fi chung) thì chạy agent với `-password "abc"` và viewer với `-password "abc"`. Không đặt thì ai cùng mạng cũng kết nối được.
 
 ## Tự khởi động cùng Windows
 
 Đặt `agent.exe` vào chỗ cố định (vd `C:\Tools\remotewm\agent.exe`), rồi chạy **một lần**:
 
 ```powershell
-.\agent.exe -install -password "mat-khau-cua-ban"
+.\agent.exe -install
 ```
 
 Lệnh này:
-- lưu cấu hình vào `%AppData%\remotewm\config.json`, mật khẩu được mã hoá bằng DPAPI nên chỉ user Windows này đọc được;
+- lưu cấu hình (và mật khẩu nếu có, dạng chữ thường) vào `%AppData%\remotewm\config.json`;
 - thêm agent vào mục `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, để mỗi lần bạn **đăng nhập** Windows agent tự chạy ngầm (`-background`, không có cửa sổ);
-- chạy agent luôn và in fingerprint/IP như bình thường.
+- chạy agent luôn và in IP như bình thường.
 
 Khi chạy ngầm, log ghi vào `%AppData%\remotewm\agent.log`. Các cờ `-fps`, `-quality`, `-scale`, `-listen` truyền kèm `-install` cũng được lưu lại. Muốn đổi thì chạy `-install` lần nữa với giá trị mới.
 
@@ -88,7 +85,8 @@ Dùng `-mac-keys=false` để gửi đúng phím vật lý (Cmd → Win, Ctrl �
 - Chỉ màn hình chính (primary monitor) của Windows.
 - macOS giữ lại một số tổ hợp phím hệ thống (⌘Tab, ⌘Space, ⌘Q đóng viewer) — chúng không sang được Windows.
 - Agent chạy quyền thường thì không điều khiển được cửa sổ chạy quyền Admin và màn hình UAC/khoá máy. Chạy `agent.exe` bằng "Run as administrator" nếu cần điều khiển app Admin (màn hình UAC/khoá máy vẫn không được — cần cài thành Windows service).
-- Truyền ảnh bằng JPEG toàn khung: đủ dùng trong mạng LAN, chưa tối ưu cho Internet. Dùng qua Internet thì nên đi qua VPN (vd Tailscale) thay vì mở port ra ngoài.
+- Dữ liệu không mã hoá: chỉ dùng trong mạng nhà. Dùng từ xa qua Internet thì đi qua VPN (vd Tailscale), **đừng mở port 7070 ra Internet**.
+- Truyền ảnh bằng JPEG toàn khung: đủ dùng trong mạng LAN, chưa tối ưu cho Internet.
 - Không có âm thanh, clipboard, truyền file.
 
 ## Cấu trúc mã
@@ -96,6 +94,6 @@ Dùng `-mac-keys=false` để gửi đúng phím vật lý (Cmd → Win, Ctrl �
 ```
 cmd/agent/              agent Windows (main.go), stub cho OS khác
 cmd/viewer/             viewer (Ebiten): main.go, keymap.go, client_test.go
-internal/proto/         giao thức đóng khung + TLS/fingerprint
+internal/proto/         giao thức đóng khung
 internal/winhost/       chụp màn hình GDI + SendInput (chỉ build trên Windows)
 ```
