@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -36,10 +37,27 @@ var (
 	install    = flag.Bool("install", false, "save these settings and start the agent automatically at Windows logon")
 	uninstall  = flag.Bool("uninstall", false, "stop starting at logon and delete the saved settings")
 	background = flag.Bool("background", false, "run without a console window, logging to %AppData%\\remotewm\\agent.log (used by autostart)")
+
+	updateRepo  = flag.String("update-repo", "toantruyen-ai/remote-desktop", "GitHub repo whose releases provide updates")
+	noUpdate    = flag.Bool("no-update", false, "do not update automatically")
+	showVersion = flag.Bool("version", false, "print the version and exit")
 )
+
+// activePeer is the connected viewer, if any (for update notices).
+var activePeer atomic.Pointer[peer]
+
+func notifyViewer(msg string) {
+	if p := activePeer.Load(); p != nil {
+		p.toast(msg)
+	}
+}
 
 func main() {
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 
@@ -79,12 +97,25 @@ func main() {
 	}
 	winhost.InitDPI()
 
-	ln, err := net.Listen("tcp", *listenAddr)
-	if err != nil {
-		log.Fatalf("listen: %v", err)
+	// Retry for a while: right after an update the previous version may
+	// still hold the port for a moment.
+	var ln net.Listener
+	var err error
+	for i := 0; ; i++ {
+		if ln, err = net.Listen("tcp", *listenAddr); err == nil {
+			break
+		}
+		if i == 40 {
+			log.Fatalf("listen: %v", err)
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	w, h := winhost.ScreenSize()
-	log.Printf("agent listening on %s (screen %dx%d)", *listenAddr, w, h)
+	log.Printf("agent v%s listening on %s (screen %dx%d)", version, *listenAddr, w, h)
+	go cleanupOldVersions()
+	if !*noUpdate {
+		go autoUpdate(*updateRepo, func() { ln.Close() })
+	}
 	if *password == "" {
 		log.Printf("no password set: anyone on this network can connect")
 	}
@@ -104,8 +135,12 @@ func main() {
 	)
 	for {
 		conn, err := ln.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			select {} // handing over to an updated version, which exits us
+		}
 		if err != nil {
 			log.Printf("accept: %v", err)
+			time.Sleep(100 * time.Millisecond)
 			continue
 		}
 		go func() {
@@ -186,6 +221,8 @@ func (p *peer) toast(msg string) {
 func serve(conn net.Conn, inj *winhost.Injector) error {
 	defer conn.Close()
 	p := &peer{conn: conn, bw: bufio.NewWriterSize(conn, 512<<10)}
+	activePeer.Store(p)
+	defer activePeer.CompareAndSwap(p, nil)
 	errc := make(chan error, 2)
 	done := make(chan struct{})
 	defer close(done)

@@ -1,0 +1,68 @@
+# Every push to main builds the Windows agent and publishes it as GitHub
+# Release v<run number>. Installed agents check the latest release every
+# 10 minutes and update themselves.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "dist/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The viewer needs cgo + a GUI toolkit, so only non-GUI packages are
+      # tested here; the agent is vetted for Windows.
+      - name: Test
+        run: |
+          go test ./internal/...
+          GOOS=windows go vet ./cmd/agent ./internal/...
+
+      - name: Build
+        env:
+          VERSION: ${{ github.run_number }}
+        run: |
+          mkdir -p out
+          for arch in amd64 arm64; do
+            name=agent.exe
+            [ "$arch" = arm64 ] && name=agent-arm64.exe
+            GOOS=windows GOARCH=$arch CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "out/$name" ./cmd/agent
+          done
+          (cd out && sha256sum agent.exe agent-arm64.exe > SHA256SUMS)
+          cat out/SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ github.run_number }}
+        run: |
+          gh release create "$TAG" out/* \
+            --title "Agent $TAG" \
+            --notes "Built from ${GITHUB_SHA::7}: $(git log -1 --format=%s)" \
+            --latest
+
+      - name: Keep only the 10 newest releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+          while read -r tag; do
+            gh release delete "$tag" --yes --cleanup-tag
+          done
